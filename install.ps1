@@ -39,7 +39,6 @@ $SecretFile = Join-Path $ConfigDir "secrets.json"
 $LiteLLMConfig = Join-Path $ConfigDir "litellm.yaml"
 $AgentSettings = Join-Path $ConfigDir "agent-settings.json"
 $InstalledLauncher = Join-Path $BinDir "claude-nvidia-launcher.ps1"
-Remove-Item (Join-Path $BinDir "claude-nvidia.ps1") -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $ConfigDir,$StateDir,$BinDir | Out-Null
 
 $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
@@ -180,6 +179,8 @@ Copy-Item $LauncherSource $InstalledLauncher -Force
 
 $CmdShim = Join-Path $BinDir "claude-nvidia.cmd"
 "@echo off`r`npowershell -NoProfile -ExecutionPolicy Bypass -File `"$InstalledLauncher`" %*`r`n" | Set-Content -Path $CmdShim -Encoding ASCII
+# Only now that the .cmd points at the new launcher is the old one safe to delete.
+Remove-Item (Join-Path $BinDir "claude-nvidia.ps1") -ErrorAction SilentlyContinue
 $UserPath = [Environment]::GetEnvironmentVariable("Path","User")
 $Entries = @($UserPath -split ';' | Where-Object { $_ })
 foreach ($entry in @($BinDir,$ToolBin)) { if ($entry -and ($Entries -notcontains $entry)) { $Entries += $entry } }
