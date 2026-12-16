@@ -22,6 +22,9 @@ function Read-Secret([string]$Prompt) {
     finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }
 }
 
+# claude, uv and litellm live here. This changes PATH for this process only, which needs no permission.
+$env:PATH = "$HOME\.local\bin;$env:PATH"
+
 $Repo = Split-Path -Parent $MyInvocation.MyCommand.Path
 $LauncherSource = Join-Path $Repo "bin\claude-nvidia.ps1"
 if (-not (Test-Path $LauncherSource)) { Fail "Repository is incomplete: missing bin\claude-nvidia.ps1" }
@@ -45,13 +48,9 @@ $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 foreach ($path in @($ConfigDir,$StateDir)) { & icacls $path /inheritance:r /grant:r "$($identity):(OI)(CI)F" | Out-Null }
 
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
-    if (Get-Command winget -ErrorAction SilentlyContinue) {
-        winget install --id astral-sh.uv -e --accept-source-agreements --accept-package-agreements
-        if ($LASTEXITCODE -ne 0) { Fail "uv installation failed. Install from https://docs.astral.sh/uv/ and rerun." }
-    } else { Fail "uv is missing. Install it from https://docs.astral.sh/uv/getting-started/installation/ then rerun." }
-    $machinePath = [Environment]::GetEnvironmentVariable("Path","Machine")
-    $userPathNow = [Environment]::GetEnvironmentVariable("Path","User")
-    $env:PATH = "$machinePath;$userPathNow;$env:PATH"
+    # uv's own installer puts it in ~\.local\bin: no admin rights, winget or PATH change needed.
+    $env:UV_NO_MODIFY_PATH = "1"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://astral.sh/uv/install.ps1 | iex"
 }
 $uv = Get-Command uv -ErrorAction SilentlyContinue
 if (-not $uv) { Fail "uv is not on this PowerShell session PATH. Open a new PowerShell window and rerun install.ps1." }
@@ -184,7 +183,8 @@ Remove-Item (Join-Path $BinDir "claude-nvidia.ps1") -ErrorAction SilentlyContinu
 $UserPath = [Environment]::GetEnvironmentVariable("Path","User")
 $Entries = @($UserPath -split ';' | Where-Object { $_ })
 foreach ($entry in @($BinDir,$ToolBin)) { if ($entry -and ($Entries -notcontains $entry)) { $Entries += $entry } }
-[Environment]::SetEnvironmentVariable("Path",($Entries -join ';'),"User")
+try { [Environment]::SetEnvironmentVariable("Path",($Entries -join ';'),"User") }
+catch { Write-Warning "Could not change PATH. Start with: ~\.local\bin\claude-nvidia" }
 $env:PATH = "$BinDir;$ToolBin;$env:PATH"
 
 Write-Host "`n[+] Restarting LiteLLM gateway to load the new model routes..."
@@ -195,6 +195,7 @@ Write-Host "`n[OK] Installation complete."
 Write-Host "Model routing:"
 foreach ($route in $routes) { Write-Host ("  {0,-12} {1}" -f $route.Alias,$route.Model) }
 Write-Host "Open a new PowerShell window, then run: claude-nvidia"
+Write-Host "If that is not found, run: ~\.local\bin\claude-nvidia"
 Write-Host "Settings: $AgentSettings"
 Write-Host "LiteLLM config: $LiteLLMConfig"
 Write-Host "Secrets: $SecretFile"
