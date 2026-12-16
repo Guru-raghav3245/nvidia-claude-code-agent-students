@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+set +x
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+CONFIG_DIR="$HOME/.config/claude-nvidia"
+STATE_DIR="$HOME/.local/state/claude-nvidia"
+SECRET_FILE="$CONFIG_DIR/secrets.json"
+LITELLM_CONFIG="$CONFIG_DIR/litellm.yaml"
+AGENT_SETTINGS="$CONFIG_DIR/agent-settings.json"
+LOG_FILE="$STATE_DIR/litellm.log"
+PID_FILE="$STATE_DIR/litellm.pid"
+HOST="127.0.0.1"; PORT="4000"; BASE_URL="http://$HOST:$PORT"
+DIE(){ echo "[ERROR] $*" >&2; exit 1; }
+[[ -f "$SECRET_FILE" && -f "$LITELLM_CONFIG" && -f "$AGENT_SETTINGS" ]] || DIE "Configuration missing. Run repository install.sh."
+command -v python3 >/dev/null 2>&1 || DIE "Python 3 is required."
+NVIDIA_API_KEY="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["NVIDIA_API_KEY"])' "$SECRET_FILE")"
+LITELLM_MASTER_KEY="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["LITELLM_MASTER_KEY"])' "$SECRET_FILE")"
+[[ -n "$NVIDIA_API_KEY" && -n "$LITELLM_MASTER_KEY" ]] || DIE "Secrets file is incomplete."
+export NVIDIA_API_KEY LITELLM_MASTER_KEY ANTHROPIC_AUTH_TOKEN="$LITELLM_MASTER_KEY"
+unset ANTHROPIC_API_KEY || true
+LITELLM_BIN="$(command -v litellm || true)"
+[[ -n "$LITELLM_BIN" && -x "$LITELLM_BIN" ]] || DIE "LiteLLM missing. Re-run install.sh."
+gateway_ready(){ curl -fsS --connect-timeout 2 --max-time 5 "$BASE_URL/v1/models" -H "Authorization: Bearer $LITELLM_MASTER_KEY" >/dev/null 2>&1; }
+start_gateway(){
+  if gateway_ready; then echo "LiteLLM already running."; return; fi
+  if lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then DIE "Port $PORT is occupied by another process. Inspect: lsof -nP -iTCP:$PORT -sTCP:LISTEN"; fi
+  echo "Starting LiteLLM at $BASE_URL..."
+  nohup "$LITELLM_BIN" --config "$LITELLM_CONFIG" --host "$HOST" --port "$PORT" >> "$LOG_FILE" 2>&1 < /dev/null &
+  echo "$!" > "$PID_FILE"
+  for _ in $(seq 1 60); do if gateway_ready; then echo "LiteLLM ready."; return; fi; sleep 1; done
+  rm -f "$PID_FILE"; DIE "LiteLLM failed to start. Run: claude-nvidia logs"
+}
+stop_gateway(){
+  local pids pid cmd found=0
+  if [[ -f "$PID_FILE" ]]; then
+    pids="$(cat "$PID_FILE" 2>/dev/null || true)"
+  else
+    pids="$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true)"
+  fi
+  [[ -n "$pids" ]] || { rm -f "$PID_FILE"; echo "No running gateway found."; return; }
+  while IFS= read -r pid; do
+    [[ "$pid" =~ ^[0-9]+$ ]] || continue
+    kill -0 "$pid" 2>/dev/null || continue
+    cmd="$(ps -p "$pid" -o command= 2>/dev/null || true)"
+    if [[ "$cmd" == *litellm* && "$cmd" == *"$LITELLM_CONFIG"* ]]; then
+      kill "$pid"; found=1
+    else
+      DIE "Port $PORT is used by an unmanaged process (PID $pid). Refusing to stop it. Inspect: lsof -nP -iTCP:$PORT -sTCP:LISTEN"
+    fi
+  done <<< "$pids"
+  rm -f "$PID_FILE"
+  if [[ "$found" -eq 1 ]]; then
+    for _ in $(seq 1 15); do
+      lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1 || break
+      sleep 1
+    done
+    echo "Stopped managed LiteLLM gateway."
+  else
+    echo "No matching managed LiteLLM process found."
+  fi
+}
+show_models(){
+  local body
+  body="$(curl -fsS --connect-timeout 2 --max-time 5 "$BASE_URL/v1/models" -H "Authorization: Bearer $LITELLM_MASTER_KEY")" || DIE "Could not read gateway model list."
+  printf '%s' "$body" | python3 -c 'import json,sys; d=json.load(sys.stdin); ids=[x.get("id","") for x in d.get("data",[])]; wanted=["nvidia-haiku","nvidia-sonnet","nvidia-opus","nvidia-fable","nvidia-classifier","claude-fable-5","claude-opus-5","claude-sonnet-5","claude-haiku-4-5","claude-fable-5-2","claude-opus-5-5","claude-sonnet-5-5","claude-haiku-5-5"]; print("Gateway model IDs:"); [print(("[OK] " if x in ids else "[MISSING] ")+x) for x in wanted]'
+}
+doctor(){
+  echo "Claude Code NVIDIA Gateway"; echo "LiteLLM: $LITELLM_BIN"; "$LITELLM_BIN" --version 2>&1 | head -n 1
+  command -v claude >/dev/null 2>&1 || DIE "Claude Code CLI not found."
+  echo "Claude Code: $(claude --version 2>&1 | head -n 1)"; echo "Config: $LITELLM_CONFIG"; echo "Agent settings: $AGENT_SETTINGS"
+  echo "Secret permissions: $(stat -f '%Lp' "$SECRET_FILE" 2>/dev/null || echo unknown)"
+  gateway_ready || DIE "Gateway is not healthy."; echo "Authenticated gateway: OK"
+  if [[ "${1:-}" == "--api-test" ]]; then
+    echo "Sending Sonnet-route inference request (uses NVIDIA API quota)..."
+    curl -fsS --connect-timeout 5 --max-time 120 "$BASE_URL/v1/messages" \
+      -H "Authorization: Bearer $LITELLM_MASTER_KEY" -H "Content-Type: application/json" -H "anthropic-version: 2023-06-01" \
+      -d '{"model":"nvidia-sonnet","max_tokens":32,"messages":[{"role":"user","content":"Reply exactly NVIDIA_GATEWAY_OK"}]}' |
+      python3 -c 'import json,sys; d=json.load(sys.stdin); print(" ".join(x.get("text","") for x in d.get("content",[]) if x.get("type")=="text"))'
+  fi
+}
+case "${1:-}" in
+  start) start_gateway; exit 0 ;;
+  stop) stop_gateway; exit 0 ;;
+  restart) stop_gateway; start_gateway; exit 0 ;;
+  models) show_models; exit 0 ;;
+  doctor) shift; doctor "${1:-}"; exit 0 ;;
+  logs) [[ -f "$LOG_FILE" ]] || DIE "No logs yet."; tail -n 100 "$LOG_FILE"; exit 0 ;;
+  --help|-h) echo "Usage: claude-nvidia [Claude args...] | start | stop | restart | models | doctor [--api-test] | logs"; exit 0 ;;
+esac
+start_gateway
+command -v claude >/dev/null 2>&1 || DIE "Claude Code CLI not found."
+# Use Sonnet as the initial family alias unless the caller explicitly selects a model.
+HAS_MODEL=0
+for arg in "$@"; do case "$arg" in --model|-m|--model=*) HAS_MODEL=1 ;; esac; done
+if [[ "$HAS_MODEL" -eq 1 ]]; then
+  echo "Starting Claude Code through NVIDIA model routing."
+  exec claude --settings "$AGENT_SETTINGS" "$@"
+else
+  echo "Starting Claude Code with NVIDIA Sonnet route. Use --model opus|haiku|fable to switch roles."
+  exec claude --settings "$AGENT_SETTINGS" --model sonnet "$@"
+fi

@@ -1,0 +1,9 @@
+.DS_Store
+*.log
+*.err
+secrets.json
+agent-settings.json
+litellm.yaml
+*.backup.*
+*.bak.*
+__pycache__/
