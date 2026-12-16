@@ -5,11 +5,11 @@ Set-StrictMode -Version Latest
 $MinLiteLLM = [version]"1.107.0"
 $DefaultApiBase = "https://integrate.api.nvidia.com/v1"
 $Defaults = [ordered]@{
-    Haiku = "nvidia/nemotron-3.5-bolt-e4b"
-    Sonnet = "z-ai/glm-5.3-flash"
-    Opus = "stepfun-ai/step-5-preview"
-    Fable = "moonshotai/kimi-k3.1-pro"
-    Classifier = "nvidia/nemotron-3.5-bolt-e4b"
+    Haiku = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    Sonnet = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    Opus = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    Fable = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    Classifier = "nvidia/nemotron-3.5-super-vl-120b-a12b"
 }
 $HostAddress = "127.0.0.1"
 $Port = 4000
@@ -20,12 +20,6 @@ function Read-Secret([string]$Prompt) {
     $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
     try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr) }
     finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }
-}
-function Read-ModelId([string]$Label, [string]$Default) {
-    $value = Read-Host "$Label [$Default]"
-    if (-not $value) { $value = $Default }
-    if ($value -notmatch '^[A-Za-z0-9._:/-]+$') { Fail "Invalid model ID for $Label." }
-    return $value
 }
 
 $Repo = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -43,7 +37,8 @@ $BinDir = Join-Path $HOME ".local\bin"
 $SecretFile = Join-Path $ConfigDir "secrets.json"
 $LiteLLMConfig = Join-Path $ConfigDir "litellm.yaml"
 $AgentSettings = Join-Path $ConfigDir "agent-settings.json"
-$InstalledLauncher = Join-Path $BinDir "claude-nvidia.ps1"
+$InstalledLauncher = Join-Path $BinDir "claude-nvidia-launcher.ps1"
+Remove-Item (Join-Path $BinDir "claude-nvidia.ps1") -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $ConfigDir,$StateDir,$BinDir | Out-Null
 
 $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
@@ -83,43 +78,28 @@ if (Test-Path $SecretFile) {
         $oldNvidia = [string]$old.NVIDIA_API_KEY
     } catch { Write-Warning "Existing secret file could not be parsed; new credentials will be requested." }
 }
-if ($oldGateway) {
-    $GatewayInput = Read-Secret "Local LiteLLM gateway key (min 32 chars; Enter generates a new key, type KEEP to retain current)"
-    if ($GatewayInput -ceq "KEEP") {
-        $GatewayKey = $oldGateway
-    } elseif ($GatewayInput) {
-        $GatewayKey = $GatewayInput
-    } else {
-        $randomBytes = [byte[]]::new(32)
-        $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
-        try { $rng.GetBytes($randomBytes) } finally { $rng.Dispose() }
-        $GatewayKey = [Convert]::ToBase64String($randomBytes).TrimEnd('=').Replace('+','-').Replace('/','_')
-        [Array]::Clear($randomBytes, 0, $randomBytes.Length)
-        Write-Host "Generated a new random gateway key."
-    }
-} else {
-    $GatewayKey = Read-Secret "Choose local LiteLLM gateway key (min 32 chars; Enter generates one)"
-    if (-not $GatewayKey) {
-        $randomBytes = [byte[]]::new(32)
-        $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
-        try { $rng.GetBytes($randomBytes) } finally { $rng.Dispose() }
-        $GatewayKey = [Convert]::ToBase64String($randomBytes).TrimEnd('=').Replace('+','-').Replace('/','_')
-        [Array]::Clear($randomBytes, 0, $randomBytes.Length)
-        Write-Host "Generated a new random gateway key."
-    }
+$GatewayKey = $oldGateway
+if ($GatewayKey.Length -lt 32) {
+    $randomBytes = [byte[]]::new(32)
+    $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($randomBytes) } finally { $rng.Dispose() }
+    $GatewayKey = [Convert]::ToBase64String($randomBytes).TrimEnd('=').Replace('+','-').Replace('/','_')
 }
-if ($GatewayKey.Length -lt 32) { Fail "Gateway key must contain at least 32 characters." }
 if ($oldNvidia) {
-    $NvidiaKey = Read-Secret "NVIDIA API key (Enter keeps current)"
+    $NvidiaKey = Read-Secret "Paste your NVIDIA API key (Enter keeps the saved one)"
     if (-not $NvidiaKey) { $NvidiaKey = $oldNvidia }
-} else { $NvidiaKey = Read-Secret "NVIDIA API key" }
+} else { $NvidiaKey = Read-Secret "Paste your NVIDIA API key (nothing will show), then press Enter" }
 if (-not $NvidiaKey) { Fail "NVIDIA API key cannot be empty." }
 
-$ModelIds = [ordered]@{}
-foreach ($key in $Defaults.Keys) { $ModelIds[$key] = Read-ModelId "NVIDIA $key model ID" $Defaults[$key] }
-$ApiBase = Read-Host "NVIDIA API base URL [$DefaultApiBase]"
-if (-not $ApiBase) { $ApiBase = $DefaultApiBase }
-if ($ApiBase -notmatch '^https://[A-Za-z0-9._:/-]+$') { Fail "API base must be an HTTPS URL without query parameters." }
+$ModelIds = $Defaults
+$ApiBase = $DefaultApiBase
+
+Write-Host "`n[+] Testing your key with Nemotron..."
+$testBody = @{ model=$ModelIds.Sonnet; max_tokens=10; messages=@(@{role="user";content="Reply OK"}) } | ConvertTo-Json -Depth 5
+try {
+    Invoke-RestMethod -Method Post -Uri "$ApiBase/chat/completions" -Headers @{ Authorization="Bearer $NvidiaKey" } -ContentType "application/json" -Body $testBody -TimeoutSec 90 | Out-Null
+} catch { Fail "NVIDIA test failed: $($_.Exception.Message) (401: check your key. 400 or 429: try again later.)" }
+Write-Host "[OK] Key and model work."
 
 $secrets = [ordered]@{ LITELLM_MASTER_KEY=$GatewayKey; NVIDIA_API_KEY=$NvidiaKey }
 [System.IO.File]::WriteAllText($SecretFile, ($secrets | ConvertTo-Json -Depth 5), [System.Text.UTF8Encoding]::new($false))
@@ -177,14 +157,14 @@ $settings = @{ env = @{
     ANTHROPIC_DEFAULT_SONNET_MODEL = "claude-sonnet-5"
     ANTHROPIC_DEFAULT_OPUS_MODEL = "claude-opus-5"
     ANTHROPIC_DEFAULT_FABLE_MODEL = "claude-fable-5"
-    ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME = "Nemotron 3.5 Bolt E4B (NVIDIA)"
-    ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION = "Compact NVIDIA model for fast tasks"
-    ANTHROPIC_DEFAULT_SONNET_MODEL_NAME = "GLM 5.3 Flash (NVIDIA)"
-    ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION = "General coding and tool-use model"
-    ANTHROPIC_DEFAULT_OPUS_MODEL_NAME = "Step 5 Preview (NVIDIA)"
-    ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION = "Reasoning-focused model for complex tasks"
-    ANTHROPIC_DEFAULT_FABLE_MODEL_NAME = "Kimi K3.1 Pro (NVIDIA)"
-    ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION = "Long-context agentic coding model"
+    ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME = "Nemotron 3.5 Super VL (NVIDIA)"
+    ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION = "NVIDIA-hosted Nemotron"
+    ANTHROPIC_DEFAULT_SONNET_MODEL_NAME = "Nemotron 3.5 Super VL (NVIDIA)"
+    ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION = "NVIDIA-hosted Nemotron"
+    ANTHROPIC_DEFAULT_OPUS_MODEL_NAME = "Nemotron 3.5 Super VL (NVIDIA)"
+    ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION = "NVIDIA-hosted Nemotron"
+    ANTHROPIC_DEFAULT_FABLE_MODEL_NAME = "Nemotron 3.5 Super VL (NVIDIA)"
+    ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION = "NVIDIA-hosted Nemotron"
 } }
 [System.IO.File]::WriteAllText($AgentSettings, ($settings | ConvertTo-Json -Depth 8), [System.Text.UTF8Encoding]::new($false))
 Copy-Item $LauncherSource $InstalledLauncher -Force
@@ -200,57 +180,6 @@ $env:PATH = "$BinDir;$ToolBin;$env:PATH"
 Write-Host "`n[+] Restarting LiteLLM gateway to load the new model routes..."
 & $InstalledLauncher restart
 if (-not $?) { Fail "Gateway failed to restart. Check the LiteLLM logs." }
-
-$createAgents = Read-Host "Create optional architecture/review/planning agents in a project's .claude/agents folder? [y/N]"
-if ($createAgents -match '^(y|yes)$') {
-    $defaultProject = (Get-Location).Path
-    $projectRoot = Read-Host "Project root directory [$defaultProject]"
-    if (-not $projectRoot) { $projectRoot = $defaultProject }
-    if (-not (Test-Path -LiteralPath $projectRoot -PathType Container)) {
-        Write-Warning "Project directory not found; skipping optional agent files: $projectRoot"
-    } else {
-        $agentDir = Join-Path (Join-Path $projectRoot ".claude") "agents"
-        New-Item -ItemType Directory -Force -Path $agentDir | Out-Null
-        $agentFiles = @(
-            @{ Name="architecture-reviewer.md"; Content=@'
----
-name: architecture-reviewer
-description: Reviews system architecture, boundaries, scalability, data flow, reliability, security, and technical trade-offs. Use for architecture decisions and design reviews.
-model: opus
-tools: Read, Grep, Glob
----
-You are a senior software and system architecture reviewer. Inspect the existing code and documentation before making recommendations. Evaluate boundaries, coupling, data ownership, API contracts, scalability, reliability, security, observability, migrations, and operational complexity. Do not edit files. Distinguish confirmed facts from assumptions. Return prioritized findings with concrete file references, trade-offs, and a recommended direction.
-'@ },
-            @{ Name="code-reviewer.md"; Content=@'
----
-name: code-reviewer
-description: Reviews changed code for correctness, regressions, security, maintainability, and test gaps. Use after implementation or before merging.
-model: sonnet
-tools: Read, Grep, Glob
----
-You are a senior code reviewer. Review the requested changes without editing files. Prioritize correctness bugs, regressions, security issues, data integrity, concurrency, performance, and missing tests. Report only actionable findings, ordered by severity, with file and line references. If you find no material issue, say so explicitly and mention remaining test coverage gaps.
-'@ },
-            @{ Name="implementation-planner.md"; Content=@'
----
-name: implementation-planner
-description: Produces implementation plans for complex changes, architecture work, and Superpowers writing-plans workflows. Use during Plan Mode or before multi-step implementation.
-model: opus
-tools: Read, Grep, Glob
----
-You are a senior implementation planner. Work read-only. Explore the repository and existing conventions before proposing a plan. Produce a sequenced, testable implementation plan with affected files, dependencies, migration concerns, risks, acceptance criteria, and verification commands. Prefer the smallest coherent change. Do not implement or edit files. When used with Superpowers planning skills, follow the active skill's workflow and output format.
-'@ }
-        )
-        foreach ($agent in $agentFiles) {
-            $path = Join-Path $agentDir $agent.Name
-            if (Test-Path -LiteralPath $path) {
-                Write-Host "[SKIP] Existing agent preserved: $path"
-            } else {
-                [System.IO.File]::WriteAllText($path, $agent.Content + "`n", [System.Text.UTF8Encoding]::new($false))
-                Write-Host "[OK] Created $path"
-            }
-        }
-    }
-} else { Write-Host "Skipping optional project agents." }
 
 Write-Host "`n[OK] Installation complete."
 Write-Host "Model routing:"

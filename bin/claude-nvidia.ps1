@@ -4,6 +4,8 @@ param(
 )
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
+# With no arguments this is $null, and .Count on $null fails in strict mode.
+if ($null -eq $ClaudeArgs) { $ClaudeArgs = @() }
 
 $ConfigDir = Join-Path $HOME ".config\claude-nvidia"
 $StateDir = Join-Path $HOME ".local\state\claude-nvidia"
