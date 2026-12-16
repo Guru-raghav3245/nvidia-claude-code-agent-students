@@ -57,6 +57,14 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
 $uv = Get-Command uv -ErrorAction SilentlyContinue
 if (-not $uv) { Fail "uv is not on this PowerShell session PATH. Open a new PowerShell window and rerun install.ps1." }
 
+# Windows locks the files of a running program, so uv cannot upgrade LiteLLM while our gateway runs.
+$running = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*claude-nvidia*litellm.yaml*" })
+if ($running.Count -gt 0) {
+    Write-Host "[+] Stopping the running gateway..."
+    $running | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Seconds 3
+}
+
 Write-Host "`n[+] Installing/updating LiteLLM Proxy..."
 uv tool install --upgrade "litellm[proxy]"
 if ($LASTEXITCODE -ne 0) { Fail "LiteLLM installation failed." }
