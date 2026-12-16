@@ -25,6 +25,7 @@ function Read-Secret([string]$Prompt) {
 $Repo = Split-Path -Parent $MyInvocation.MyCommand.Path
 $LauncherSource = Join-Path $Repo "bin\claude-nvidia.ps1"
 if (-not (Test-Path $LauncherSource)) { Fail "Repository is incomplete: missing bin\claude-nvidia.ps1" }
+if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Fail "Git not found. Install it from https://git-scm.com/downloads/win then open a new window." }
 if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { Fail "Claude Code CLI not found. Install it first: https://code.claude.com/docs/en/overview" }
 $ClaudeVersionText = (& claude --version 2>&1 | Out-String)
 $ClaudeVersionMatch = [regex]::Match($ClaudeVersionText,'(\d+\.\d+\.\d+)')
