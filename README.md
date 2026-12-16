@@ -4,7 +4,7 @@ Run Claude Code CLI through NVIDIA API Catalog models using a local LiteLLM gate
 
 > Community project; not an official Anthropic or NVIDIA integration. NVIDIA Free Endpoint availability, quotas, and model availability can change.
 
-> The four default model endpoints were checked in NVIDIA’s official catalog on December 15, 2026. Free-endpoint status and limits may change.
+> The four default model endpoints were checked in NVIDIA's official catalog on December 15, 2026. Free-endpoint status and limits may change.
 
 
 ## Default model routing
@@ -42,8 +42,8 @@ These are practical workload mappings, not claims of quality equivalence to Clau
 ### macOS
 
 ```bash
-git clone https://github.com/OWNER/claude-code-nvidia.git
-cd claude-code-nvidia
+git clone https://gitlab.com/ertiz/nvdia-claude-code-agent.git
+cd nvdia-claude-code-agent
 chmod +x install.sh
 ./install.sh
 ```
@@ -51,8 +51,8 @@ chmod +x install.sh
 ### Windows PowerShell
 
 ```powershell
-git clone https://github.com/OWNER/claude-code-nvidia.git
-cd claude-code-nvidia
+git clone https://gitlab.com/ertiz/nvdia-claude-code-agent.git
+cd nvdia-claude-code-agent
 Set-ExecutionPolicy -Scope Process Bypass
 .\install.ps1
 ```
